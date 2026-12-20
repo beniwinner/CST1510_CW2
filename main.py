@@ -10,11 +10,13 @@ python -m streamlit run main.py
 """
 
 import sqlite3
+from pathlib import Path
+
 import streamlit as st
 
 from app_model.db import connect_database
 from app_model.schema import create_user_table
-from app_model.records import count_records
+from app_model.records import count_records, load_csv
 from app_model.session import init_session, log_in, log_out
 from app_model.users import get_user, login_user, register_user
 
@@ -188,19 +190,58 @@ conn = None
 total_records = 0
 
 try:
+    # Connect to the application database
     conn = connect_database()
+
+    # Create the users table if it does not exist
     create_user_table(conn)
 
+    # Locate the earthquake CSV file
+    csv_file = Path(__file__).parent / "DATA" / "raw.csv"
+
+    # Check that the CSV file exists
+    if not csv_file.exists():
+        raise FileNotFoundError(
+            f"Earthquake data file not found: {csv_file}"
+        )
+
+    # Check whether the records table already exists
+    cur = conn.cursor()
+
+    cur.execute("""
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        AND name = 'records'
+    """)
+
+    records_table_exists = cur.fetchone() is not None
+
+    # Create and populate the records table if missing
+    if not records_table_exists:
+        load_csv(conn, csv_file)
+
+    else:
+        # Count the existing earthquake records
+        total_records = count_records(conn)
+
+        # Load the CSV if the table is empty
+        if total_records == 0:
+            load_csv(conn, csv_file)
+
+    # Get the final number of earthquake records
     total_records = count_records(conn)
 
-except sqlite3.Error:
+except (sqlite3.Error, OSError, ValueError) as error:
+
     st.error(
-        "Unable to connect to the application database. "
-        "Please check your database configuration."
+        f"Database initialisation failed: {error}"
     )
+
     st.stop()
 
 finally:
+
     if conn is not None:
         conn.close()
 
@@ -416,6 +457,7 @@ else:
                 conn = None
                 login_ok = False
                 user = None
+                message = "Login failed."
 
                 try:
                     conn = connect_database()
